@@ -51,10 +51,14 @@ main.wrap{padding-top:16px;padding-bottom:16px}
 .btn.ghost{border-color:transparent;background:transparent;color:var(--muted)}
 .btn.ghost:hover{background:#eeece6;color:var(--ink)}
 
-#text{padding:15px 18px 24px;outline:none;white-space:pre-wrap;overflow-wrap:break-word;
-  font-size:15px;line-height:1.62;min-height:220px;border-radius:0 0 14px 14px;cursor:text}
-#text:focus{background:#fdfcf9}
-#text.is-empty::before{content:'Примечаний пока нет — скажи, что здесь должно быть.';color:#b6bbb7}
+#text{padding:16px 18px 24px;min-height:220px;border-radius:0 0 14px 14px}
+.grp{margin:20px 0 7px;font-weight:700;font-size:15px;letter-spacing:-.01em;
+  color:#1d3b32;line-height:1.4}
+.grp:first-child{margin-top:2px}
+.gbody{white-space:pre-wrap;overflow-wrap:break-word;outline:none;border-radius:8px;
+  padding:3px 6px;margin:-3px -6px;font-size:15px;line-height:1.62;cursor:text}
+.gbody:focus{background:#fdfcf9;box-shadow:0 0 0 1px #cddbd6}
+.gbody:empty::before{content:'Пусто — начни печатать';color:#b6bbb7;font-style:italic}
 
 .foot{max-width:960px;margin:0 auto;padding:4px 20px 34px;display:flex;gap:10px;
   flex-wrap:wrap;align-items:center;justify-content:space-between;color:var(--faint);font-size:12px}
@@ -109,7 +113,7 @@ main.wrap{padding-top:16px;padding-bottom:16px}
       <span class="sheet-meta" id="sheetMeta"></span>
       <button class="btn primary" id="btnCopy" type="button">Копировать лист</button>
     </div>
-    <div id="text" contenteditable="plaintext-only" spellcheck="false" aria-label="Текст примечаний"></div>
+    <div id="text" aria-label="Текст примечаний"></div>
   </section>
 </main>
 
@@ -281,6 +285,50 @@ function renderTabs(){
   });
 }
 
+function parseSegments(text){
+  var out = [], cur = {header: '', lines: []};
+  text.split('\n').forEach(function(line){
+    var l = line.replace(/\s+$/, '');
+    if (!l.trim()) return;
+    if (l.replace(/^\s+/, '').indexOf('- ') === 0){
+      cur.lines.push(l.replace(/^\s+/, ''));
+    } else {
+      if (cur.header || cur.lines.length) out.push(cur);
+      cur = {header: l.trim(), lines: []};
+    }
+  });
+  if (cur.header || cur.lines.length) out.push(cur);
+  if (!out.length) out.push({header: '', lines: []});
+  return out;
+}
+
+function joinSegments(segs){
+  return segs.map(function(s){
+    var parts = [];
+    if (s.header) parts.push(s.header);
+    if (s.lines.length) parts.push(s.lines.join('\n'));
+    return parts.join('\n');
+  }).filter(Boolean).join('\n\n');
+}
+
+function readDom(){
+  var t = document.getElementById('text');
+  var segs = [], cur = null;
+  Array.prototype.forEach.call(t.children, function(el){
+    if (el.classList.contains('grp')){
+      if (cur) segs.push(cur);
+      cur = {header: el.textContent.trim(), lines: []};
+    } else if (el.classList.contains('gbody')){
+      if (!cur) cur = {header: '', lines: []};
+      cur.lines = el.textContent.split('\n')
+        .map(function(x){ return x.replace(/\s+$/, ''); })
+        .filter(function(x){ return x.trim(); });
+    }
+  });
+  if (cur) segs.push(cur);
+  return joinSegments(segs);
+}
+
 function renderSheet(){
   var s = current();
   if (!s) return;
@@ -288,9 +336,23 @@ function renderSheet(){
   var n = lineCount(s.text);
   document.getElementById('sheetMeta').textContent =
     n ? (n + ' ' + plural(n, 'примечание', 'примечания', 'примечаний')) : 'пусто';
+
   var t = document.getElementById('text');
-  t.textContent = s.text;
-  t.classList.toggle('is-empty', !s.text.trim());
+  t.textContent = '';
+  parseSegments(s.text).forEach(function(seg){
+    if (seg.header){
+      var hd = document.createElement('div');
+      hd.className = 'grp';
+      hd.textContent = seg.header;
+      t.appendChild(hd);
+    }
+    var body = document.createElement('div');
+    body.className = 'gbody';
+    body.contentEditable = 'plaintext-only';
+    body.spellcheck = false;
+    body.textContent = seg.lines.join('\n');
+    t.appendChild(body);
+  });
   t.scrollTop = 0;
 }
 
@@ -372,8 +434,7 @@ document.getElementById('tabs').addEventListener('click', function(e){
 document.getElementById('text').addEventListener('input', function(e){
   var s = current();
   if (!s) return;
-  s.text = e.target.textContent;
-  e.target.classList.toggle('is-empty', !s.text.trim());
+  s.text = readDom();
   var n = lineCount(s.text);
   document.getElementById('sheetMeta').textContent =
     n ? (n + ' ' + plural(n, 'примечание', 'примечания', 'примечаний')) : 'пусто';
@@ -381,6 +442,7 @@ document.getElementById('text').addEventListener('input', function(e){
 });
 
 document.getElementById('text').addEventListener('paste', function(e){
+  if (!e.target.closest || !e.target.closest('.gbody')) return;
   e.preventDefault();
   var text = (e.clipboardData || window.clipboardData).getData('text/plain');
   document.execCommand('insertText', false, text.replace(/\r/g, ''));
