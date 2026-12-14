@@ -81,6 +81,19 @@ main.wrap{padding-top:16px;padding-bottom:16px}
   .foot{padding-bottom:26px}
 }
 
+.syncbox{max-width:960px;margin:0 auto 18px;padding:0 20px;font-size:12.5px;color:var(--muted)}
+.syncbox summary{cursor:pointer;color:var(--faint);list-style:none;display:inline-flex;align-items:center;gap:6px}
+.syncbox summary::-webkit-details-marker{display:none}
+.syncbox summary::before{content:'\2601';font-size:13px;opacity:.7}
+.syncbox[open] summary{color:var(--muted)}
+.syncbody{margin-top:9px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;
+  display:flex;flex-direction:column;gap:9px;max-width:620px}
+.syncbody .synctext{font-size:12.5px;color:var(--muted);line-height:1.5}
+.syncrow{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.syncrow input{flex:1 1 220px;min-width:0;border:1px solid var(--line);border-radius:9px;padding:7px 10px;
+  font:inherit;font-size:13px;background:#fff;color:var(--ink)}
+.syncrow input:focus{outline:none;border-color:#b9cdc6;box-shadow:0 0 0 2px var(--accent-soft)}
+
 @media print{
   body{background:#fff}
   .top{position:static;border:0;background:#fff}
@@ -127,6 +140,25 @@ main.wrap{padding-top:16px;padding-bottom:16px}
   </span>
 </footer>
 
+<details class="syncbox" id="syncBox">
+  <summary><span id="syncPill">Облако: проверяю…</span></summary>
+  <div class="syncbody">
+    <div class="synctext" id="syncNote">
+      Чтение из облака работает без токена — на новом устройстве или в другой учётной записи данные появятся сами.
+      Токен (право gist) нужен только чтобы отправлять правки с этого браузера.
+    </div>
+    <div class="syncrow">
+      <input id="syncToken" type="password" placeholder="github_pat_… (только для отправки)" autocomplete="off">
+      <button class="btn" id="syncTokenSave" type="button">Сохранить токен</button>
+    </div>
+    <div class="syncrow">
+      <button class="btn ghost sm" id="syncPull" type="button">Взять из облака</button>
+      <button class="btn ghost sm" id="syncPush" type="button">Отправить в облако</button>
+      <button class="btn ghost sm" id="syncTransfer" type="button" style="display:none">Ссылка для другого браузера</button>
+    </div>
+  </div>
+</details>
+
 <input type="file" id="fileInput" accept="application/json,.json" style="display:none">
 
 <script>
@@ -152,12 +184,13 @@ function seedState(){
     active: DATA.length ? DATA[0].id : '',
     activeStage: DATA.length ? DATA[0].stage : 0,
     lastByStage: {},
-    seedV: SEED_V
+    seedV: SEED_V,
+    updatedAt: ''
   };
 }
 
 function normalize(raw){
-  var out = {sections: [], active: '', activeStage: 0, lastByStage: {}, seedV: 0};
+  var out = {sections: [], active: '', activeStage: 0, lastByStage: {}, seedV: 0, updatedAt: ''};
   if (!raw || !Array.isArray(raw.sections)) return seedState();
   raw.sections.forEach(function(s){
     if (!s || typeof s.name !== 'string') return;
@@ -168,6 +201,7 @@ function normalize(raw){
       tab: typeof s.tab === 'string' && s.tab ? s.tab : s.name,
       text: typeof s.text === 'string' ? s.text : ''
     });
+    if (typeof s.updatedAt === 'string') out.sections[out.sections.length - 1].updatedAt = s.updatedAt;
   });
   if (!out.sections.length) return seedState();
   out.active = typeof raw.active === 'string' ? raw.active : out.sections[0].id;
@@ -175,6 +209,7 @@ function normalize(raw){
   if (!out.sections.some(function(s){ return s.id === out.active; })) out.active = out.sections[0].id;
   if (raw.lastByStage && typeof raw.lastByStage === 'object') out.lastByStage = raw.lastByStage;
   if (typeof raw.seedV === 'number') out.seedV = raw.seedV;
+  if (typeof raw.updatedAt === 'string') out.updatedAt = raw.updatedAt;
   return out;
 }
 
@@ -221,12 +256,22 @@ function load(){
   return st;
 }
 
+function bumpStamp(){
+  // Метку времени поднимаем только когда реально изменился текст/состав листов.
+  var fp = JSON.stringify(state.sections.map(function(s){ return [s.id, s.name, s.text]; }));
+  if (fp === SYNC.lastFp) return false;
+  SYNC.lastFp = fp;
+  state.updatedAt = new Date().toISOString();
+  return true;
+}
 function save(){
   try {
+    bumpStamp();
     localStorage.setItem(KEY, JSON.stringify(state));
     var d = new Date();
     document.getElementById('status').textContent =
       'Сохранено · ' + ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+    syncSchedulePush();
   } catch (e) {
     document.getElementById('status').textContent = 'Не удалось сохранить в браузере';
   }
@@ -433,6 +478,7 @@ document.getElementById('text').addEventListener('input', function(e){
   var s = current();
   if (!s) return;
   s.text = readDom();
+  s.updatedAt = new Date().toISOString();
   var n = lineCount(s.text);
   document.getElementById('sheetMeta').textContent =
     n ? (n + ' ' + plural(n, 'примечание', 'примечания', 'примечаний')) : 'пусто';
@@ -456,7 +502,8 @@ document.getElementById('btnAdd').addEventListener('click', function(){
   if (name === null) return;
   name = name.trim();
   if (!name) return;
-  var s = {id: uid(), stage: state.activeStage, name: name, tab: name, text: ''};
+  var s = {id: uid(), stage: state.activeStage, name: name, tab: name, text: '',
+           updatedAt: new Date().toISOString()};
   state.sections.push(s);
   state.active = s.id;
   save();
@@ -511,8 +558,316 @@ window.addEventListener('beforeunload', function(){
   try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
 });
 
+
+// ================= синхронизация через гист =================
+var SYNC_USER = 'art19323';
+var SYNC_FILE = 'notes-state.json';
+var SYNC_GIST_DEFAULT = '199969b1580fedc779360d5ef11ac8c6';
+var SYNC_TOKEN_KEY = 'notes_gh_token';
+var SYNC_GIST_KEY = 'notes_gist_id';
+var SYNC_AT_KEY = 'notes_synced_at';
+var SYNC = {token: '', gist: '', syncedAt: '', busy: false, pushTimer: null,
+            lastResult: '', error: '', ready: false, lastFp: ''};
+
+function syncLoadConfig(){
+  try {
+    SYNC.token = localStorage.getItem(SYNC_TOKEN_KEY) || '';
+    SYNC.gist = localStorage.getItem(SYNC_GIST_KEY) || SYNC_GIST_DEFAULT;
+    SYNC.syncedAt = localStorage.getItem(SYNC_AT_KEY) || '';
+  } catch (e) {}
+}
+function syncSaveConfig(){
+  try {
+    localStorage.setItem(SYNC_TOKEN_KEY, SYNC.token);
+    localStorage.setItem(SYNC_GIST_KEY, SYNC.gist);
+    localStorage.setItem(SYNC_AT_KEY, SYNC.syncedAt);
+  } catch (e) {}
+}
+function canWriteCloud(){ return !!(SYNC.token && SYNC.gist); }
+
+function syncWhen(iso){
+  if (!iso) return '—';
+  var d = new Date(iso);
+  if (isNaN(d.getTime())) return '—';
+  var now = new Date();
+  var hm = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+  if (d.toDateString() === now.toDateString()) return hm;
+  return ('0' + d.getDate()).slice(-2) + '.' + ('0' + (d.getMonth() + 1)).slice(-2) + ' ' + hm;
+}
+
+function renderSyncUi(){
+  var pill = document.getElementById('syncPill');
+  var note = document.getElementById('syncNote');
+  var transfer = document.getElementById('syncTransfer');
+  if (!pill || !note) return;
+  var canWrite = canWriteCloud();
+  if (transfer) transfer.style.display = canWrite ? '' : 'none';
+  if (SYNC.busy){
+    pill.textContent = 'Облако: обмен…';
+  } else if (SYNC.error){
+    pill.textContent = 'Облако: ' + SYNC.error;
+  } else if (SYNC.syncedAt){
+    pill.textContent = (SYNC.lastResult || 'Синхронизировано') + ' · ' + syncWhen(SYNC.syncedAt);
+  } else if (!SYNC.gist){
+    pill.textContent = 'Облако не подключено';
+  } else {
+    pill.textContent = 'Облако: ещё не проверялось';
+  }
+  note.textContent = canWrite
+    ? 'Правки уходят в облако сами. Токен лежит только в этом браузере и в файл страницы не попадает.'
+    : 'Чтение из облака работает без токена — на новом устройстве или в другой учётной записи данные появятся сами. '
+      + 'Токен (право gist) нужен только чтобы отправлять правки с этого браузера.';
+}
+
+function flushDom(){
+  var s = current();
+  if (s) s.text = readDom();
+}
+
+function parseRemoteState(text){
+  if (!text || !String(text).trim()) return null;
+  try { return normalize(JSON.parse(text)); } catch (e) { return null; }
+}
+
+function fetchRemoteState(){
+  if (!SYNC.gist) return Promise.resolve(null);
+  if (SYNC.token){
+    var url = 'https://api.github.com/gists/' + encodeURIComponent(SYNC.gist);
+    return fetch(url, {cache: 'no-store', headers: {'Authorization': 'Bearer ' + SYNC.token,
+      'Accept': 'application/vnd.github+json'}}).then(function(r){
+        if (r.status === 401) throw new Error('токен не подошёл (401)');
+        if (r.status === 404) throw new Error('гист не найден (404)');
+        if (!r.ok) throw new Error('GitHub ответил ' + r.status);
+        return r.json();
+      }).then(function(d){
+        var f = d.files && d.files[SYNC_FILE];
+        if (!f) return null;
+        var c = f.content && f.content.length ? f.content : '';
+        if (!c && f.raw_url) return fetch(f.raw_url, {cache: 'no-store'}).then(function(x){ return x.text(); });
+        return c;
+      }).then(parseRemoteState);
+  }
+  var raw = 'https://gist.githubusercontent.com/' + SYNC_USER + '/' + encodeURIComponent(SYNC.gist)
+    + '/raw/' + SYNC_FILE + '?t=' + Date.now();
+  return fetch(raw, {cache: 'no-store'}).then(function(r){
+    if (r.status === 404) return null;
+    if (!r.ok) throw new Error('GitHub отдал ' + r.status);
+    return r.text();
+  }).then(parseRemoteState);
+}
+
+function sectionStamp(s){ return Date.parse((s && s.updatedAt) || '') || 0; }
+
+function mergeStates(local, remote){
+  if (!remote) return local;
+  if (!local) return remote;
+  var byId = {};
+  remote.sections.forEach(function(r){ byId[r.id] = r; });
+  var out = {sections: [], active: local.active, activeStage: local.activeStage,
+    lastByStage: local.lastByStage || {}, seedV: Math.max(local.seedV || 0, remote.seedV || 0),
+    updatedAt: local.updatedAt || remote.updatedAt || ''};
+  // Порядок берём локальный (это экран, на котором работают), чужие листы дописываем в конец.
+  local.sections.forEach(function(l){
+    var r = byId[l.id];
+    if (!r){ out.sections.push(l); return; }
+    delete byId[l.id];
+    out.sections.push(sectionStamp(r) > sectionStamp(l) ? r : l);
+  });
+  remote.sections.forEach(function(r){ if (byId[r.id]) out.sections.push(r); });
+  if (!out.sections.some(function(s){ return s.id === out.active; })){
+    out.active = out.sections.length ? out.sections[0].id : '';
+    out.activeStage = out.sections.length ? out.sections[0].stage : 0;
+  }
+  return out;
+}
+
+function syncPull(silent){
+  if (!SYNC.gist || SYNC.busy) return Promise.resolve(false);
+  flushDom();
+  SYNC.busy = true;
+  if (!silent) SYNC.error = '';
+  renderSyncUi();
+  return fetchRemoteState().then(function(remote){
+    if (!remote){
+      SYNC.error = 'в облаке ещё нет данных';
+      return false;
+    }
+    var remoteAt = Date.parse(remote.updatedAt || '') || 0;
+    var syncedAt = Date.parse(SYNC.syncedAt || '') || 0;
+    if (remoteAt && remoteAt <= syncedAt){
+      SYNC.lastResult = 'В облаке без изменений';
+      SYNC.error = '';
+      return false;
+    }
+    var merged = mergeStates(state, remote);
+    var before = JSON.stringify(state.sections);
+    state = merged;
+    var changed = JSON.stringify(state.sections) !== before;
+    if (changed){
+      try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+      render();
+      document.getElementById('status').textContent = 'Обновлено из облака';
+    }
+    SYNC.syncedAt = remote.updatedAt || new Date().toISOString();
+    var onlyLocal = !canWriteCloud()
+      && JSON.stringify(state.sections) !== JSON.stringify(remote.sections);
+    SYNC.lastResult = onlyLocal ? 'Правки только здесь — нужен токен'
+      : (changed ? 'Обновлено из облака' : 'В облаке без изменений');
+    SYNC.error = '';
+    SYNC.lastFp = JSON.stringify(state.sections.map(function(s){ return [s.id, s.name, s.text]; }));
+    syncSaveConfig();
+    if (changed) SYNC.pendingPush = true;
+    return changed;
+  }).catch(function(e){
+    SYNC.error = String(e && e.message ? e.message : e);
+    return false;
+  }).then(function(res){
+    SYNC.busy = false;
+    renderSyncUi();
+    if (SYNC.pendingPush){
+      SYNC.pendingPush = false;
+      syncSchedulePush();
+    }
+    return res;
+  });
+}
+
+function syncPushNow(){
+  if (!SYNC.token){
+    SYNC.error = 'нет токена';
+    renderSyncUi();
+    return Promise.resolve(false);
+  }
+  flushDom();
+  SYNC.busy = true;
+  SYNC.error = '';
+  renderSyncUi();
+  bumpStamp();
+  var body = {description: 'notes — библиотека примечаний (шаблон листов)',
+    files: {}};
+  body.files[SYNC_FILE] = {content: JSON.stringify(state, null, 1)};
+  var req;
+  if (SYNC.gist){
+    req = fetch('https://api.github.com/gists/' + encodeURIComponent(SYNC.gist), {
+      method: 'PATCH', cache: 'no-store',
+      headers: {'Authorization': 'Bearer ' + SYNC.token, 'Accept': 'application/vnd.github+json',
+        'Content-Type': 'application/json'},
+      body: JSON.stringify({files: body.files})
+    });
+  } else {
+    body.public = false;
+    req = fetch('https://api.github.com/gists', {
+      method: 'POST', cache: 'no-store',
+      headers: {'Authorization': 'Bearer ' + SYNC.token, 'Accept': 'application/vnd.github+json',
+        'Content-Type': 'application/json'},
+      body: JSON.stringify(body)
+    });
+  }
+  return req.then(function(r){
+    if (r.status === 401) throw new Error('токен не подошёл (401)');
+    if (r.status === 404) throw new Error('гист не найден (404)');
+    if (!r.ok) throw new Error('GitHub ответил ' + r.status);
+    return r.json();
+  }).then(function(d){
+    if (d && d.id) SYNC.gist = d.id;
+    SYNC.syncedAt = state.updatedAt || new Date().toISOString();
+    SYNC.lastResult = 'Отправлено в облако';
+    SYNC.error = '';
+    syncSaveConfig();
+    return true;
+  }).catch(function(e){
+    SYNC.error = String(e && e.message ? e.message : e);
+    return false;
+  }).then(function(res){
+    SYNC.busy = false;
+    renderSyncUi();
+    return res;
+  });
+}
+
+function syncSchedulePush(){
+  if (!SYNC.ready || !canWriteCloud() || SYNC.busy) return;
+  if (SYNC.pushTimer) clearTimeout(SYNC.pushTimer);
+  SYNC.pushTimer = setTimeout(function(){
+    SYNC.pushTimer = null;
+    syncPushNow();
+  }, 2500);
+}
+
+function syncAutoPull(){
+  if (SYNC.busy || SYNC.pushTimer || document.hidden) return;
+  var el = document.activeElement;
+  if (el && el.classList && el.classList.contains('gbody')) return;   // не мешать набору
+  syncPull(true);
+}
+
+function syncBind(){
+  var save = document.getElementById('syncTokenSave');
+  if (save) save.addEventListener('click', function(){
+    var inp = document.getElementById('syncToken');
+    var v = inp ? inp.value.trim() : '';
+    if (!v){ alert('Вставьте токен GitHub с правом gist.'); return; }
+    SYNC.token = v;
+    if (inp) inp.value = '';
+    syncSaveConfig();
+    syncPushNow().then(function(ok){ if (ok) syncPull(true); });
+  });
+  var pull = document.getElementById('syncPull');
+  if (pull) pull.addEventListener('click', function(){
+    if (!canWriteCloud()) { /* чтение доступно и без токена */ }
+    syncPull(false);
+  });
+  var push = document.getElementById('syncPush');
+  if (push) push.addEventListener('click', function(){ syncPushNow(); });
+  var transfer = document.getElementById('syncTransfer');
+  if (transfer) transfer.addEventListener('click', function(){
+    if (!canWriteCloud()) return;
+    var link = location.origin + location.pathname + '#gh=' + encodeURIComponent(SYNC.token)
+      + '&gist=' + encodeURIComponent(SYNC.gist);
+    var done = function(msg){ document.getElementById('status').textContent = msg; };
+    if (navigator.clipboard && window.isSecureContext){
+      navigator.clipboard.writeText(link).then(function(){
+        done('Ссылка с токеном скопирована');
+      }).catch(function(){
+        window.prompt('Скопируйте ссылку и откройте её в другом браузере:', link);
+      });
+    } else {
+      window.prompt('Скопируйте ссылку и откройте её в другом браузере:', link);
+    }
+  });
+  window.addEventListener('focus', function(){ if (Date.now() - (syncAutoPull._t || 0) > 4000) { syncAutoPull._t = Date.now(); syncAutoPull(); } });
+  window.addEventListener('online', syncAutoPull);
+  document.addEventListener('visibilitychange', function(){ if (!document.hidden) syncAutoPull(); });
+  setInterval(syncAutoPull, 60000);
+}
+
+// токен можно принести ссылкой: #gh=<token>&gist=<id>
+function syncApplyHash(){
+  var obj = {};
+  var h = String(location.hash || '').replace(/^#/, '');
+  if (h.indexOf('gh=') === -1) return;
+  h.split('&').forEach(function(pair){
+    var i = pair.indexOf('=');
+    if (i === -1) return;
+    obj[pair.slice(0, i)] = decodeURIComponent(pair.slice(i + 1));
+  });
+  if (!obj.gh) return;
+  SYNC.token = obj.gh;
+  if (obj.gist) SYNC.gist = obj.gist;
+  syncSaveConfig();
+  try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+}
+// ================= /синхронизация =================
+
+syncLoadConfig();
+syncApplyHash();
 state = load();
+SYNC.lastFp = JSON.stringify(state.sections.map(function(s){ return [s.id, s.name, s.text]; }));
 render();
+syncBind();
+renderSyncUi();
+SYNC.ready = true;
+syncPull(true);
 if (needSaveAfterLoad) save();
 document.getElementById('status').textContent = 'Изменения сохраняются в этом браузере';
 </script>
